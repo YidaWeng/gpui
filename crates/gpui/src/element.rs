@@ -467,6 +467,11 @@ impl<E: Element> Drawable<E> {
                             let scale = window.scale_factor();
                             node.set_bounds(a11y_device_rect(bounds, scale));
                             self.element.write_a11y_info(&mut node);
+                            if !bounds.intersects(&window.content_mask().bounds) {
+                                // AccessKit keeps focused nodes in the tree, so marking a
+                                // clipped node hidden does not make it unreachable by keyboard.
+                                node.set_hidden();
+                            }
                             pushed_a11y_node = window.a11y.push_node(node_id, node, bounds);
                             #[cfg(debug_assertions)]
                             if pushed_a11y_node {
