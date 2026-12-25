@@ -4,6 +4,8 @@
 //! sprite atlas hands out tiles without uploading pixels. A timer stands in for the compositor's
 //! frame callbacks. This lets command-line tools drive real `Window`-based code paths.
 
+#[cfg(target_os = "macos")]
+use crate::OptionAsAlt;
 use crate::{
     Bounds, Capslock, DispatchEventResult, DisplayId, DrawOutcome, ForegroundExecutor,
     FrameRequestSource, GpuSpecs, HeadlessAtlas, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
@@ -69,6 +71,8 @@ impl HeadlessWindows {
                 on_request_frame: None,
                 on_resize: None,
                 on_moved: None,
+                #[cfg(target_os = "macos")]
+                option_as_alt: OptionAsAlt::None,
             })),
             _lease: self.lease.clone(),
         })
@@ -92,6 +96,8 @@ struct HeadlessWindowState {
     on_request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     on_resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
     on_moved: Option<Box<dyn FnMut()>>,
+    #[cfg(target_os = "macos")]
+    option_as_alt: OptionAsAlt,
 }
 
 type CallbackSlot<F> = fn(&mut HeadlessWindowState) -> &mut Option<Box<F>>;
@@ -461,6 +467,16 @@ impl PlatformWindow for HeadlessWindow {
 
     #[cfg(target_os = "macos")]
     fn set_tabbing_identifier(&self, _identifier: Option<String>) {}
+
+    #[cfg(target_os = "macos")]
+    fn set_option_as_alt(&self, option_as_alt: OptionAsAlt) {
+        self.state.borrow_mut().option_as_alt = option_as_alt;
+    }
+
+    #[cfg(target_os = "macos")]
+    fn option_as_alt(&self) -> OptionAsAlt {
+        self.state.borrow().option_as_alt
+    }
 
     #[cfg(target_os = "windows")]
     fn get_raw_handle(&self) -> windows::Win32::Foundation::HWND {

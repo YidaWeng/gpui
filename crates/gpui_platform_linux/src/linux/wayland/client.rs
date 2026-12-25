@@ -2240,6 +2240,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             keystroke: keystroke.clone(),
                             is_held: false,
                             prefer_character_input: false,
+                            option_key_side: None,
                         });
 
                         state.repeat.current_id += 1;
@@ -2255,6 +2256,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     keystroke,
                                     is_held: true,
                                     prefer_character_input: false,
+                                    option_key_side: None,
                                 });
                                 let this = this.clone();
                                 move |event_timestamp, _metadata, _| {
@@ -2377,6 +2379,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                             },
                             is_held: false,
                             prefer_character_input: false,
+                            option_key_side: None,
                         }));
                     } else {
                         window.handle_ime(ImeInput::InsertText(commit_text));

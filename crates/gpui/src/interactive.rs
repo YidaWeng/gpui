@@ -19,6 +19,18 @@ pub trait MouseEvent: InputEvent {}
 /// A gesture event from the platform.
 pub trait GestureEvent: InputEvent {}
 
+/// Which Option key was held when a key event was generated.
+///
+/// Only reported on platforms that distinguish the left and right Option keys,
+/// currently macOS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OptionKeySide {
+    /// The left Option key.
+    Left,
+    /// The right Option key.
+    Right,
+}
+
 /// The key down event equivalent for the platform.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyDownEvent {
@@ -31,6 +43,13 @@ pub struct KeyDownEvent {
     /// Whether to prefer character input over keybindings for this keystroke.
     /// In some cases, like AltGr on Windows, modifiers are significant for character input.
     pub prefer_character_input: bool,
+
+    /// Which Option key was held when this key was pressed, if the platform
+    /// distinguishes the left and right Option keys.
+    ///
+    /// This is `None` when Option was not held, when both Option keys were held,
+    /// or on platforms that do not report which Option key was pressed.
+    pub option_key_side: Option<OptionKeySide>,
 }
 
 impl Sealed for KeyDownEvent {}

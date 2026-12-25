@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use crate::OptionAsAlt;
 use crate::{
     AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult, DisplayId,
     DrawOutcome, GpuSpecs, HeadlessAtlas, KeyDownEvent, Modifiers, NativeViewId, Pixels, Platform,
@@ -71,6 +73,8 @@ pub(super) struct TestWindowState {
     mouse_position: Point<Pixels>,
     modifiers: Modifiers,
     capslock: Capslock,
+    #[cfg(target_os = "macos")]
+    option_as_alt: OptionAsAlt,
     minimize_count: usize,
     window_move_count: usize,
     window_menu_position: Option<Point<Pixels>>,
@@ -207,6 +211,8 @@ impl TestWindow {
             mouse_position: Point::default(),
             modifiers: Modifiers::default(),
             capslock: Capslock::default(),
+            #[cfg(target_os = "macos")]
+            option_as_alt: OptionAsAlt::None,
             minimize_count: 0,
             window_move_count: 0,
             window_menu_position: None,
@@ -585,6 +591,16 @@ impl PlatformWindow for TestWindow {
 
     #[cfg(target_os = "macos")]
     fn set_tabbing_identifier(&self, _identifier: Option<String>) {}
+
+    #[cfg(target_os = "macos")]
+    fn set_option_as_alt(&self, option_as_alt: OptionAsAlt) {
+        self.0.lock().option_as_alt = option_as_alt;
+    }
+
+    #[cfg(target_os = "macos")]
+    fn option_as_alt(&self) -> OptionAsAlt {
+        self.0.lock().option_as_alt
+    }
 
     fn can_preview_files(&self) -> bool {
         true

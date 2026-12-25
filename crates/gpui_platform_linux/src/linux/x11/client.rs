@@ -1257,6 +1257,7 @@ impl X11Client {
                     keystroke,
                     is_held: false,
                     prefer_character_input: false,
+                    option_key_side: None,
                 }));
             }
             Event::KeyRelease(event) => {

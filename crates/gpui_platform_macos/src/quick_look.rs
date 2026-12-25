@@ -1,5 +1,5 @@
 use crate::events::parse_keystroke;
-use gpui::{KeybindingKeystroke, Keystroke};
+use gpui::{KeybindingKeystroke, Keystroke, OptionAsAlt};
 use objc2::{
     Message,
     ffi::{
@@ -197,7 +197,7 @@ extern "C" fn handle_event(view: &AnyObject, _: Sel, panel: &AnyObject, event: &
     // close re-enters AppKit, so don't hold the borrow across it.
     let dismiss_keystrokes = DISMISS_KEYSTROKES.with_borrow(Vec::clone);
     Bool::new(handle_dismiss_shortcut(
-        &parse_keystroke(event),
+        &parse_keystroke(event, OptionAsAlt::None),
         event.isARepeat(),
         &dismiss_keystrokes,
         || unsafe {

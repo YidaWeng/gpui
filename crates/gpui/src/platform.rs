@@ -220,6 +220,27 @@ impl Default for ActivationPolicy {
     }
 }
 
+/// Controls how the macOS Option keys are interpreted for keyboard input.
+///
+/// Only has an effect on macOS; other platforms ignore this setting.
+///
+/// When an Option key is treated as Alt, pressing it with another key reports the
+/// unmodified key with the Alt modifier set instead of composing Option characters
+/// or dead keys. Use `Window::set_option_as_alt` or
+/// [`PlatformWindow::set_option_as_alt`] to choose the policy for a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OptionAsAlt {
+    /// Both Option keys compose characters and dead keys.
+    #[default]
+    None,
+    /// The left Option key acts as Alt; the right Option key composes characters.
+    OnlyLeft,
+    /// The right Option key acts as Alt; the left Option key composes characters.
+    OnlyRight,
+    /// Both Option keys act as Alt.
+    Both,
+}
+
 #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
 pub(crate) type HeadlessRendererFn =
     dyn Fn() -> anyhow::Result<Option<Box<dyn PlatformHeadlessRenderer>>>;
@@ -1651,6 +1672,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn toggle_window_tab_overview(&self);
     #[cfg(target_os = "macos")]
     fn set_tabbing_identifier(&self, identifier: Option<String>);
+    /// Sets how the macOS Option keys are interpreted for keyboard input in this window.
+    ///
+    /// Defaults to [`OptionAsAlt::None`].
+    #[cfg(target_os = "macos")]
+    fn set_option_as_alt(&self, option_as_alt: OptionAsAlt);
+    /// Returns how the macOS Option keys are interpreted for keyboard input in this window.
+    #[cfg(target_os = "macos")]
+    fn option_as_alt(&self) -> OptionAsAlt;
 
     // endregion: macOS
 

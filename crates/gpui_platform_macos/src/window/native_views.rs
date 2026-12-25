@@ -15,8 +15,8 @@ use super::{
 };
 use crate::events::platform_input_from_native;
 use gpui::{
-    Bounds, KeyDownEvent, ModifiersChangedEvent, NativeViewId, Pixels, PlatformInput, Point, Rgba,
-    ScaledPixels, Scene, WindowBackgroundAppearance,
+    Bounds, KeyDownEvent, ModifiersChangedEvent, NativeViewId, OptionAsAlt, Pixels, PlatformInput,
+    Point, Rgba, ScaledPixels, Scene, WindowBackgroundAppearance,
 };
 use objc2::{
     class, msg_send,
@@ -866,14 +866,14 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
         let event_type: NSEventType = msg_send![event, type];
         if event_type == NSEventType::KeyUp {
             let key_code: u16 = msg_send![event, keyCode];
-            let was_taken = window_state.try_lock().is_some_and(|mut lock| {
+            let option_as_alt = window_state.try_lock().and_then(|mut lock| {
                 let taken = &mut lock.native_views.keys_taken_before_view;
                 let count = taken.len();
                 taken.retain(|taken| *taken != key_code);
-                taken.len() != count
+                (taken.len() != count).then_some(lock.option_as_alt)
             });
-            if was_taken {
-                if let Some(key_up) = platform_input_from_native(event, None) {
+            if let Some(option_as_alt) = option_as_alt {
+                if let Some(key_up) = platform_input_from_native(event, None, option_as_alt) {
                     pass_input_to_gpui(&window_state, key_up);
                 }
                 return;
@@ -922,7 +922,9 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
                         .then(|| lock.content_size().height)
                 })
                 .flatten()
-                .and_then(|window_height| platform_input_from_native(event, Some(window_height)));
+                .and_then(|window_height| {
+                    platform_input_from_native(event, Some(window_height), OptionAsAlt::None)
+                });
             let _: () = msg_send![super(this, superclass), sendEvent: event];
             if let Some(release) = release {
                 pass_input_to_gpui(&window_state, release);
@@ -937,8 +939,9 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
         };
         // GPUI goes first, so that focus it moves in response, such as a dismissed
         // popover restoring focus, doesn't take keyboard input back from the view.
-        let kept_by_gpui = platform_input_from_native(event, Some(window_height))
-            .is_some_and(|mouse_down| gpui_keeps_press(&window_state, mouse_down));
+        let kept_by_gpui =
+            platform_input_from_native(event, Some(window_height), OptionAsAlt::None)
+                .is_some_and(|mouse_down| gpui_keeps_press(&window_state, mouse_down));
         {
             let mut lock = window_state.lock();
             if kept_by_gpui {
@@ -1158,8 +1161,9 @@ unsafe fn key_down_for_native_view(
         let first_responder: *mut AnyObject = msg_send![window, firstResponder];
         lock.native_views.containing(first_responder)?;
         let window_height = lock.content_size().height;
+        let option_as_alt = lock.option_as_alt;
         drop(lock);
-        match platform_input_from_native(event, Some(window_height))? {
+        match platform_input_from_native(event, Some(window_height), option_as_alt)? {
             PlatformInput::KeyDown(key_down) => Some(key_down),
             _ => None,
         }
@@ -1200,7 +1204,8 @@ unsafe fn modifiers_changed_beside_view(
         }
         let first_responder: *mut AnyObject = msg_send![window, firstResponder];
         lock.native_views.containing(first_responder)?;
-        let input = platform_input_from_native(event, None)?;
+        let option_as_alt = lock.option_as_alt;
+        let input = platform_input_from_native(event, None, option_as_alt)?;
         let PlatformInput::ModifiersChanged(current) = &input else {
             return None;
         };

@@ -58,7 +58,7 @@ use crate::{
     transparent_black,
 };
 #[cfg(target_os = "macos")]
-use crate::{SystemWindowTab, SystemWindowTabController};
+use crate::{OptionAsAlt, SystemWindowTab, SystemWindowTabController};
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
@@ -3435,6 +3435,22 @@ impl Window {
         self.platform_window.set_traffic_light_position(position);
     }
 
+    /// Sets how the macOS Option keys are interpreted for keyboard input in this window.
+    ///
+    /// Defaults to [`OptionAsAlt::None`]. When an Option key is configured to act as
+    /// Alt, pressing it with another key reports the unmodified key with the Alt
+    /// modifier set instead of composing Option characters or dead keys.
+    #[cfg(target_os = "macos")]
+    pub fn set_option_as_alt(&self, option_as_alt: OptionAsAlt) {
+        self.platform_window.set_option_as_alt(option_as_alt);
+    }
+
+    /// Returns how the macOS Option keys are interpreted for keyboard input in this window.
+    #[cfg(target_os = "macos")]
+    pub fn option_as_alt(&self) -> OptionAsAlt {
+        self.platform_window.option_as_alt()
+    }
+
     /// Shows or hides the native titlebar where supported. Currently only macOS
     /// supports this, and the change includes the traffic light buttons.
     pub fn set_native_titlebar_visibility(&self, visible: bool) {
@@ -6447,6 +6463,7 @@ impl Window {
                 keystroke: keystroke.clone(),
                 is_held: false,
                 prefer_character_input: false,
+                option_key_side: None,
             }),
             cx,
         );
@@ -7439,6 +7456,7 @@ impl Window {
                 keystroke: replay.keystroke.clone(),
                 is_held: false,
                 prefer_character_input: true,
+                option_key_side: None,
             };
 
             cx.propagate();
@@ -10844,6 +10862,7 @@ mod tests {
                     keystroke: Keystroke::parse("down").expect("valid keystroke"),
                     is_held: false,
                     prefer_character_input: false,
+                    option_key_side: None,
                 }),
                 cx,
             );
@@ -11062,6 +11081,7 @@ mod tests {
                     keystroke: Keystroke::parse("down").expect("valid keystroke"),
                     is_held: false,
                     prefer_character_input: false,
+                    option_key_side: None,
                 }),
                 cx,
             );

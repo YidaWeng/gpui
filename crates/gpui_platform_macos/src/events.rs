@@ -1,8 +1,8 @@
 use gpui::{
     Capslock, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
-    NavigationDirection, PinchEvent, Pixels, PlatformInput, PressureStage, ScrollDelta,
-    ScrollEvent, ScrollSource, TouchPhase, point, px,
+    NavigationDirection, OptionAsAlt, OptionKeySide, PinchEvent, Pixels, PlatformInput,
+    PressureStage, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px,
 };
 
 use crate::{
@@ -28,6 +28,11 @@ use objc2_app_kit::{
 use std::{borrow::Cow, ffi::c_void};
 
 pub(crate) const ESCAPE_KEY: u16 = 0x1b;
+
+// Device-dependent modifier masks from AppKit's NSEvent.h. The device-independent
+// Option flag does not tell the left and right Option keys apart.
+const NX_DEVICELALTKEYMASK: NSEventModifierFlags = NSEventModifierFlags(0x0000_0020);
+const NX_DEVICERALTKEYMASK: NSEventModifierFlags = NSEventModifierFlags(0x0000_0040);
 
 const BACKSPACE_KEY: u32 = 0x7f;
 const SPACE_KEY: u32 = b' ' as u32;
@@ -117,9 +122,48 @@ fn read_modifiers(native_event: &NSEvent) -> Modifiers {
     }
 }
 
+fn option_key_side(modifiers: NSEventModifierFlags) -> Option<OptionKeySide> {
+    match (
+        modifiers.contains(NX_DEVICELALTKEYMASK),
+        modifiers.contains(NX_DEVICERALTKEYMASK),
+    ) {
+        (true, false) => Some(OptionKeySide::Left),
+        (false, true) => Some(OptionKeySide::Right),
+        _ => None,
+    }
+}
+
+fn option_as_alt_is_active(modifiers: NSEventModifierFlags, option_as_alt: OptionAsAlt) -> bool {
+    if modifiers.contains(NSEventModifierFlags::Control)
+        || modifiers.contains(NSEventModifierFlags::Command)
+    {
+        return false;
+    }
+
+    match option_as_alt {
+        OptionAsAlt::None => false,
+        OptionAsAlt::OnlyLeft => modifiers.contains(NX_DEVICELALTKEYMASK),
+        OptionAsAlt::OnlyRight => modifiers.contains(NX_DEVICERALTKEYMASK),
+        OptionAsAlt::Both => modifiers.contains(NSEventModifierFlags::Option),
+    }
+}
+
+pub(crate) unsafe fn option_as_alt_applies(
+    native_event: *mut AnyObject,
+    option_as_alt: OptionAsAlt,
+) -> bool {
+    unsafe {
+        native_event
+            .cast::<NSEvent>()
+            .as_ref()
+            .is_some_and(|event| option_as_alt_is_active(event.modifierFlags(), option_as_alt))
+    }
+}
+
 pub(crate) unsafe fn platform_input_from_native(
     native_event: *mut AnyObject,
     window_height: Option<Pixels>,
+    option_as_alt: OptionAsAlt,
 ) -> Option<PlatformInput> {
     unsafe {
         let native_event = native_event.cast::<NSEvent>().as_ref()?;
@@ -146,12 +190,13 @@ pub(crate) unsafe fn platform_input_from_native(
                 }))
             }
             NSEventType::KeyDown => Some(PlatformInput::KeyDown(KeyDownEvent {
-                keystroke: parse_keystroke(native_event),
+                keystroke: parse_keystroke(native_event, option_as_alt),
                 is_held: native_event.isARepeat(),
                 prefer_character_input: false,
+                option_key_side: option_key_side(native_event.modifierFlags()),
             })),
             NSEventType::KeyUp => Some(PlatformInput::KeyUp(KeyUpEvent {
-                keystroke: parse_keystroke(native_event),
+                keystroke: parse_keystroke(native_event, option_as_alt),
             })),
             NSEventType::LeftMouseDown
             | NSEventType::RightMouseDown
@@ -347,7 +392,7 @@ pub(crate) unsafe fn platform_input_from_native(
     }
 }
 
-pub(super) fn parse_keystroke(native_event: &NSEvent) -> Keystroke {
+pub(super) fn parse_keystroke(native_event: &NSEvent, option_as_alt: OptionAsAlt) -> Keystroke {
     let characters = unsafe {
         let characters: *mut AnyObject = msg_send![native_event, charactersIgnoringModifiers];
         characters.to_str().to_string()
@@ -360,6 +405,7 @@ pub(super) fn parse_keystroke(native_event: &NSEvent) -> Keystroke {
     let alt = modifiers.contains(NSEventModifierFlags::Option);
     let mut shift = modifiers.contains(NSEventModifierFlags::Shift);
     let command = modifiers.contains(NSEventModifierFlags::Command);
+    let option_as_alt_active = option_as_alt_is_active(modifiers, option_as_alt);
     let function = modifiers.contains(NSEventModifierFlags::Function)
         && first_char
             .is_none_or(|ch| !(NSUpArrowFunctionKey..=NSModeSwitchFunctionKey).contains(&ch));
@@ -468,7 +514,7 @@ pub(super) fn parse_keystroke(native_event: &NSEvent) -> Keystroke {
                 if shift {
                     mods |= SHIFT_MOD;
                 }
-                if alt {
+                if alt && !option_as_alt_active {
                     mods |= OPTION_MOD;
                 }
 
@@ -584,6 +630,87 @@ fn chars_for_modified_key(code: CGKeyCode, modifiers: u32) -> String {
 mod tests {
     use super::*;
     use gpui::{KeyBinding, NoAction};
+
+    fn left_option() -> NSEventModifierFlags {
+        NX_DEVICELALTKEYMASK | NSEventModifierFlags::Option
+    }
+
+    fn right_option() -> NSEventModifierFlags {
+        NX_DEVICERALTKEYMASK | NSEventModifierFlags::Option
+    }
+
+    #[test]
+    fn option_key_side_reports_only_an_unambiguous_side() {
+        assert_eq!(option_key_side(left_option()), Some(OptionKeySide::Left));
+        assert_eq!(option_key_side(right_option()), Some(OptionKeySide::Right));
+        assert_eq!(option_key_side(left_option() | right_option()), None);
+        assert_eq!(option_key_side(NSEventModifierFlags::Option), None);
+        assert_eq!(option_key_side(NSEventModifierFlags::empty()), None);
+        assert_eq!(
+            option_key_side(NX_DEVICELALTKEYMASK),
+            Some(OptionKeySide::Left)
+        );
+        assert_eq!(
+            option_key_side(NX_DEVICERALTKEYMASK),
+            Some(OptionKeySide::Right)
+        );
+    }
+
+    #[test]
+    fn option_as_alt_matches_the_configured_side() {
+        let none = NSEventModifierFlags::empty();
+        let left = left_option();
+        let right = right_option();
+        let both = left | right;
+        let cases = [
+            (none, [false, false, false, false]),
+            (left, [false, true, false, true]),
+            (right, [false, false, true, true]),
+            (both, [false, true, true, true]),
+        ];
+
+        for (modifiers, expected) in cases {
+            assert_eq!(
+                [
+                    option_as_alt_is_active(modifiers, OptionAsAlt::None),
+                    option_as_alt_is_active(modifiers, OptionAsAlt::OnlyLeft),
+                    option_as_alt_is_active(modifiers, OptionAsAlt::OnlyRight),
+                    option_as_alt_is_active(modifiers, OptionAsAlt::Both),
+                ],
+                expected,
+                "modifiers: {modifiers:?}"
+            );
+        }
+
+        // `Both` relies on the device-independent Option flag.
+        assert!(!option_as_alt_is_active(
+            NX_DEVICELALTKEYMASK,
+            OptionAsAlt::Both
+        ));
+    }
+
+    #[test]
+    fn option_as_alt_ignores_control_and_command_combinations() {
+        let option_shortcuts = [
+            left_option() | NSEventModifierFlags::Control,
+            right_option() | NSEventModifierFlags::Control,
+            left_option() | NSEventModifierFlags::Command,
+            right_option() | NSEventModifierFlags::Command,
+        ];
+        for modifiers in option_shortcuts {
+            for policy in [
+                OptionAsAlt::None,
+                OptionAsAlt::OnlyLeft,
+                OptionAsAlt::OnlyRight,
+                OptionAsAlt::Both,
+            ] {
+                assert!(
+                    !option_as_alt_is_active(modifiers, policy),
+                    "modifiers: {modifiers:?}, policy: {policy:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn menu_key_equivalents_for_enter_and_tab() {

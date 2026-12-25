@@ -43,6 +43,81 @@ pub(super) async fn press_f8(handle: WindowHandle<Probe>, cx: &mut AsyncApp) {
     }
 }
 
+pub(super) async fn mark_acute_e<V: gpui::Render + 'static>(
+    handle: WindowHandle<V>,
+    cx: &mut AsyncApp,
+) {
+    use objc2::msg_send;
+    use objc2_foundation::{NSNotFound, NSRange};
+    let view = handle
+        .update(cx, |_, window, _| native_view(window))
+        .unwrap();
+    let current = NSRange::new(NSNotFound as usize, 0);
+    let accent = NSString::from_str("´");
+    // SAFETY: GPUI's retained NSView implements `setMarkedText:selectedRange:replacementRange:`,
+    // and `accent` lives for the duration of the synchronous message.
+    unsafe {
+        let _: () = msg_send![&*view, setMarkedText: &*accent, selectedRange: NSRange::new(1, 0), replacementRange: current];
+    }
+}
+
+pub(super) async fn press_key<V: gpui::Render + 'static>(
+    handle: WindowHandle<V>,
+    cx: &mut AsyncApp,
+    modifiers: NSEventModifierFlags,
+    characters: &str,
+    characters_ignoring_modifiers: &str,
+    key_code: u16,
+) {
+    press_key_event(
+        handle,
+        cx,
+        modifiers,
+        characters,
+        characters_ignoring_modifiers,
+        false,
+        key_code,
+    )
+    .await;
+}
+
+pub(super) async fn press_key_event<V: gpui::Render + 'static>(
+    handle: WindowHandle<V>,
+    cx: &mut AsyncApp,
+    modifiers: NSEventModifierFlags,
+    characters: &str,
+    characters_ignoring_modifiers: &str,
+    is_repeat: bool,
+    key_code: u16,
+) {
+    let view = handle
+        .update(cx, |_, window, _| native_view(window))
+        .unwrap();
+    let number = view.window().unwrap().windowNumber();
+    let characters = NSString::from_str(characters);
+    let characters_ignoring_modifiers = NSString::from_str(characters_ignoring_modifiers);
+    for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            kind,
+            NSPoint::default(),
+            modifiers,
+            0.,
+            number,
+            None,
+            &characters,
+            &characters_ignoring_modifiers,
+            is_repeat && kind == NSEventType::KeyDown,
+            key_code,
+        )
+        .unwrap();
+        if kind == NSEventType::KeyDown {
+            view.keyDown(&event);
+        } else {
+            view.keyUp(&event);
+        }
+    }
+}
+
 pub(super) async fn drag<V: gpui::Render + 'static>(
     handle: WindowHandle<V>,
     start: Point<Pixels>,

@@ -2,7 +2,7 @@ use crate::{
     BoolExt, MacDisplay, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
     TISGetInputSourceProperty, WindowFrameSource,
     drawable_request::{Acquired, DrawableRequest},
-    events::platform_input_from_native,
+    events::{option_as_alt_applies, platform_input_from_native},
     kTISPropertyInputSourceIsASCIICapable, kTISPropertyInputSourceType, kTISTypeKeyboardInputMode,
     main_thread_marker, ns_string, renderer,
 };
@@ -13,11 +13,11 @@ use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, DisplayId,
     ExternalDragPayload, ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource,
     KeyDownEvent, KeybindingKeystroke, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowParams, WindowVisibility, point,
-    px, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, OptionAsAlt, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow,
+    Point, PromptButton, PromptLevel, RequestFrameOptions, SharedString, Size, SystemWindowTab,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowParams,
+    WindowVisibility, point, px, size,
 };
 
 use core_foundation::base::{CFRelease, CFTypeRef};
@@ -704,7 +704,8 @@ struct MacWindowState {
     pre_fullscreen_traffic_light_frames: Option<TrafficLightFrames>,
     transparent_titlebar: bool,
     previous_modifiers_changed_event: Option<PlatformInput>,
-    keystroke_for_do_command: Option<Keystroke>,
+    option_as_alt: OptionAsAlt,
+    key_down_for_do_command: Option<KeyDownEvent>,
     do_command_handled: Option<bool>,
     external_files_dragged: bool,
     // Whether the next left-mouse click is also the focusing click.
@@ -1236,7 +1237,8 @@ impl MacWindow {
                         .as_ref()
                         .is_none_or(|titlebar| titlebar.appears_transparent),
                     previous_modifiers_changed_event: None,
-                    keystroke_for_do_command: None,
+                    option_as_alt: OptionAsAlt::None,
+                    key_down_for_do_command: None,
                     do_command_handled: None,
                     external_files_dragged: false,
                     first_mouse: false,
@@ -1712,6 +1714,14 @@ impl PlatformWindow for MacWindow {
         unsafe {
             let _: () = msg_send![native_window, toggleTabOverview:ptr::null_mut::<AnyObject>()];
         }
+    }
+
+    fn set_option_as_alt(&self, option_as_alt: OptionAsAlt) {
+        self.0.lock().option_as_alt = option_as_alt;
+    }
+
+    fn option_as_alt(&self) -> OptionAsAlt {
+        self.0.lock().option_as_alt
     }
 
     fn set_tabbing_identifier(&self, tabbing_identifier: Option<String>) {
@@ -3103,6 +3113,15 @@ fn is_ime_input_source_active(_: MainThreadMarker) -> bool {
     }
 }
 
+fn should_route_key_down_to_ime(
+    keystroke: &Keystroke,
+    option_as_alt_matched: bool,
+    is_composing: bool,
+    prefers_ime: impl FnOnce(Option<&Keystroke>) -> bool,
+) -> bool {
+    !option_as_alt_matched && should_send_key_to_ime_first(keystroke, is_composing, prefers_ime)
+}
+
 fn should_send_key_to_ime_first(
     keystroke: &Keystroke,
     is_composing: bool,
@@ -3139,7 +3158,9 @@ extern "C" fn handle_key_event(
     let mut lock = window_state.as_ref().lock();
 
     let window_height = lock.content_size().height;
-    let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
+    let option_as_alt = lock.option_as_alt;
+    let event =
+        unsafe { platform_input_from_native(native_event, Some(window_height), option_as_alt) };
 
     let Some(event) = event else {
         return Bool::NO;
@@ -3170,23 +3191,33 @@ extern "C" fn handle_key_event(
 
             drop(lock);
 
-            let is_composing =
+            let option_as_alt_matched =
+                unsafe { option_as_alt_applies(native_event, option_as_alt) };
+            let is_composing = if option_as_alt_matched {
+                false
+            } else {
                 with_input_handler(this, |input_handler| input_handler.marked_text_range())
                     .flatten()
-                    .is_some();
+                    .is_some()
+            };
 
-            if should_send_key_to_ime_first(&key_down_event.keystroke, is_composing, |shortcut| {
-                main_thread_marker().is_some_and(is_ime_input_source_active)
-                    && with_input_handler(this, |handler| match shortcut {
-                        Some(key) => handler.query_prefers_ime_for_keystroke(key),
-                        None => handler.query_prefers_ime_for_printable_keys(),
-                    })
-                    .unwrap_or(false)
-            }) {
+            if should_route_key_down_to_ime(
+                &key_down_event.keystroke,
+                option_as_alt_matched,
+                is_composing,
+                |shortcut| {
+                    main_thread_marker().is_some_and(is_ime_input_source_active)
+                        && with_input_handler(this, |handler| match shortcut {
+                            Some(key) => handler.query_prefers_ime_for_keystroke(key),
+                            None => handler.query_prefers_ime_for_printable_keys(),
+                        })
+                        .unwrap_or(false)
+                },
+            ) {
                 // If the IME calls doCommandBySelector:, that callback does the key dispatch.
                 {
                     let mut lock = window_state.as_ref().lock();
-                    lock.keystroke_for_do_command = Some(key_down_event.keystroke.clone());
+                    lock.key_down_for_do_command = Some(key_down_event.clone());
                     lock.do_command_handled.take();
                     drop(lock);
                 }
@@ -3199,7 +3230,7 @@ extern "C" fn handle_key_event(
                         msg_send![input_context, handleEvent: native_event]
                     }
                 };
-                window_state.as_ref().lock().keystroke_for_do_command.take();
+                window_state.as_ref().lock().key_down_for_do_command.take();
                 if let Some(handled) = window_state.as_ref().lock().do_command_handled.take() {
                     return handled.to_objc();
                 } else if handled == Bool::YES {
@@ -3213,6 +3244,12 @@ extern "C" fn handle_key_event(
             let handled = run_callback(PlatformInput::KeyDown(key_down_event.clone()));
             if handled == Bool::YES {
                 return Bool::YES;
+            }
+
+            if option_as_alt_matched {
+                // Option is acting as Alt, so keep this key out of AppKit's input
+                // context, which would otherwise compose a character for it.
+                return Bool::NO;
             }
 
             if key_down_event.is_held
@@ -3300,7 +3337,9 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
     if lock.native_views.is_delivering_press_kept_by_gpui() {
         return;
     }
-    let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
+    let option_as_alt = lock.option_as_alt;
+    let event =
+        unsafe { platform_input_from_native(native_event, Some(window_height), option_as_alt) };
 
     if let Some(mut event) = event {
         // AppKit unhides the cursor on the next mouse movement; mirror that here.
@@ -4123,15 +4162,15 @@ extern "C" fn attributed_substring_for_proposed_range(
 extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, _: Sel) {
     let state = unsafe { get_window_state(this) };
     let mut lock = state.as_ref().lock();
-    let keystroke = lock.keystroke_for_do_command.take();
+    let key_down = lock.key_down_for_do_command.take();
     let mut event_callback = lock.event_callback.take();
     drop(lock);
 
-    if let Some((keystroke, callback)) = keystroke.zip(event_callback.as_mut()) {
+    if let Some((key_down, callback)) = key_down.zip(event_callback.as_mut()) {
         let handled = (callback)(PlatformInput::KeyDown(KeyDownEvent {
-            keystroke,
             is_held: false,
             prefer_character_input: false,
+            ..key_down
         }));
         state.as_ref().lock().do_command_handled = Some(!handled.propagate);
     }
@@ -4659,6 +4698,40 @@ mod tests {
                 "{key} with composition={is_composing} and preference={preference:?}"
             );
         }
+    }
+
+    #[test]
+    fn option_as_alt_skips_ime_routing() {
+        let mut keystroke = Keystroke::parse("alt-b").expect("valid key");
+        keystroke.key_char = Some("b".to_string());
+
+        // A matching Option-as-Alt event reaches GPUI key bindings even while
+        // composing or when the input method prefers to handle Option keys.
+        assert!(!should_route_key_down_to_ime(
+            &keystroke,
+            true,
+            true,
+            |_| { true }
+        ));
+        assert!(!should_route_key_down_to_ime(
+            &keystroke,
+            true,
+            false,
+            |_| { true }
+        ));
+        // Unmatched keys keep the normal IME routing behavior.
+        assert!(should_route_key_down_to_ime(
+            &keystroke,
+            false,
+            true,
+            |_| { false }
+        ));
+        assert!(should_route_key_down_to_ime(
+            &keystroke,
+            false,
+            false,
+            |_| { true }
+        ));
     }
 
     #[test]

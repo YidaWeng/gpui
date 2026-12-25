@@ -541,6 +541,7 @@ impl WebWindowInner {
             keystroke: keystroke.clone(),
             is_held: false,
             prefer_character_input: false,
+            option_key_side: None,
         }));
         self.dispatch_input(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
     }
@@ -734,6 +735,7 @@ impl WebWindowInner {
                 keystroke,
                 is_held,
                 prefer_character_input: false,
+                option_key_side: None,
             }));
 
             if let Some(result) = result {

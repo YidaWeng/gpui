@@ -856,6 +856,7 @@ impl RandomizedElementTree {
                 keystroke: crate::Keystroke::parse("tab").unwrap(),
                 is_held: false,
                 prefer_character_input: false,
+                option_key_side: None,
             }),
             8 | 10 => PlatformInput::Scroll(crate::ScrollEvent {
                 position: target,
