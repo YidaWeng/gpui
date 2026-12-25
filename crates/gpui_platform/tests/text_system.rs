@@ -1572,10 +1572,6 @@ fn fallback_fonts_shape_characters_only_a_heavier_face_covers() -> Result<()> {
 }
 
 /// A font that lacks the requested weight falls back to the face of that weight.
-///
-/// CoreText picks fallback faces for the weight of the face that was matched instead, so this
-/// isn't checked on macOS until #418.
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn fallback_fonts_follow_a_weight_the_font_lacks() -> Result<()> {
     let text_system = gpui_platform::current_text_system();
@@ -1609,10 +1605,9 @@ fn fallback_fonts_follow_a_weight_the_font_lacks() -> Result<()> {
 
 /// A variable fallback font is drawn at the requested weight when the font lacks it.
 ///
-/// DirectWrite provides only a variable font's named instances, and Core Text draws a fallback
-/// font at the weight of the font it falls back from, so this holds only for cosmic-text, used on
-/// Linux and the web, until #418 and #420.
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// DirectWrite provides only a variable font's named instances, so this doesn't hold on Windows
+/// until #420.
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn variable_fallback_fonts_draw_a_weight_the_font_lacks() -> Result<()> {
     let text_system = gpui_platform::current_text_system();

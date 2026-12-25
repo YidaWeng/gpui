@@ -58,7 +58,8 @@ use {
 };
 
 use crate::open_type::{
-    AddedFace, WeightAxis, apply_features_and_fallbacks, find_fallback, serialize_face,
+    AddedFace, FallbackTraits, WeightAxis, apply_features_and_fallbacks, find_fallback,
+    serialize_face,
 };
 
 #[allow(non_upper_case_globals)]
@@ -272,7 +273,20 @@ impl PlatformTextSystem for AppleTextSystem {
                 },
             )?;
 
-            let font_id = candidates[ix];
+            let mut font_id = candidates[ix];
+            let matched = candidate_properties[ix];
+            if let Some(fallbacks) = font.fallbacks.as_ref()
+                && !fallbacks.fallback_list().is_empty()
+                && (matched.weight != fontkit_weight(font.weight)
+                    || (matched.style == FontkitStyle::Normal) != (font.style == FontStyle::Normal))
+            {
+                font_id = lock.load_face_with_fallback_traits(
+                    font_id,
+                    &font.features,
+                    fallbacks,
+                    FallbackTraits::requested(font.weight, font.style),
+                )?;
+            }
             let font_id = lock.instance_for_weight(font_id, font.weight);
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
@@ -452,7 +466,14 @@ impl AppleTextSystemState {
         for font in family.fonts() {
             let mut font = font.load()?;
 
-            apply_features_and_fallbacks(&mut font, features, fallbacks, &self.added_faces)?;
+            let fallback_traits = FallbackTraits::of_face(&font.native_font());
+            apply_features_and_fallbacks(
+                &mut font,
+                features,
+                fallbacks,
+                fallback_traits,
+                &self.added_faces,
+            )?;
             let native_font = font.native_font();
             let full_name = native_font.get_string_by_name_key(CTFontNameSpecifier::Full);
             let postscript_name =
@@ -545,6 +566,38 @@ impl AppleTextSystemState {
             });
         }
         Ok(font_ids)
+    }
+
+    /// Loads `font_id`'s face again with each fallback family's faces ordered for `fallback_traits`.
+    ///
+    /// `load_family` orders them for the face's own weight and slant, so when a family lacks the
+    /// requested weight, its fallbacks would otherwise be drawn at the weight of the face matched.
+    /// The copy isn't registered by PostScript name: runs Core Text shapes in the primary face map
+    /// back to the original `FontId`, which draws the same glyphs.
+    fn load_face_with_fallback_traits(
+        &mut self,
+        font_id: FontId,
+        features: &FontFeatures,
+        fallbacks: &FontFallbacks,
+        fallback_traits: FallbackTraits,
+    ) -> Result<FontId> {
+        let source = &self.fonts[font_id.0];
+        let mut font = source.font.clone();
+        let weight_axis = source.weight_axis;
+        apply_features_and_fallbacks(
+            &mut font,
+            features,
+            Some(fallbacks),
+            fallback_traits,
+            &self.added_faces,
+        )?;
+        let font_id = FontId(self.fonts.len());
+        self.fonts.push(LoadedFont {
+            face_info: font_face_info(&font),
+            font,
+            weight_axis,
+        });
+        Ok(font_id)
     }
 
     fn instance_for_weight(&mut self, font_id: FontId, weight: FontWeight) -> FontId {
