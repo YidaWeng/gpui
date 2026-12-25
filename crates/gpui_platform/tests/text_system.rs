@@ -1919,9 +1919,9 @@ enum ColorGlyphDrawing {
 fn colr_v1_glyphs_are_drawn() -> Result<()> {
     // DirectWrite is asked only for COLRv0 layers, and swash draws only those, so both
     // draw a COLRv1 glyph as text from its outline. CoreText's color glyph check counts
-    // COLRv1 paints, so it draws the glyph as emoji.
+    // COLRv1 paints, so it draws the glyph as emoji on macOS and iOS.
     let expected = cfg_select! {
-        target_os = "macos" => ColorGlyphDrawing::Emoji,
+        any(target_os = "macos", target_os = "ios") => ColorGlyphDrawing::Emoji,
         _ => ColorGlyphDrawing::Text,
     };
 
