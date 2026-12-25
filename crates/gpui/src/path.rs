@@ -476,7 +476,10 @@ impl Outline {
         if !self.accepts(&[to, ctrl]) || (to == self.current && ctrl == self.current) {
             return;
         }
-        PathCurve::push_monotone(&mut self.curves, self.current, ctrl, to);
+        if !PathCurve::push_monotone(&mut self.curves, self.current, ctrl, to) {
+            self.non_finite = true;
+            return;
+        }
         self.current = to;
     }
 
@@ -543,28 +546,50 @@ impl PathCurve {
     }
 
     /// Split a quadratic segment at its extrema into xy-monotone curves.
-    fn push_monotone(curves: &mut Vec<Self>, p0: Point<f32>, ctrl: Point<f32>, p1: Point<f32>) {
+    ///
+    /// Returns whether every generated piece was finite. A finite control
+    /// point beyond `f32::MAX / 2` overflows while lyon samples the curve, so
+    /// the caller must reject the path instead of clamping NaN bounds.
+    fn push_monotone(
+        curves: &mut Vec<Self>,
+        p0: Point<f32>,
+        ctrl: Point<f32>,
+        p1: Point<f32>,
+    ) -> bool {
         let curve = QuadraticBezierSegment {
             from: lyon_path::math::point(p0.x, p0.y),
             ctrl: lyon_path::math::point(ctrl.x, ctrl.y),
             to: lyon_path::math::point(p1.x, p1.y),
         };
+        let mut finite = true;
         // Unlike `split_range`, this also clamps each piece's control point
         // back into its endpoint box when rounding pushes it out.
         curve.for_each_monotonic(&mut |monotone| {
+            if !finite {
+                return;
+            }
             let from = point(monotone.from.x, monotone.from.y);
             let to = point(monotone.to.x, monotone.to.y);
+            let ctrl = point(monotone.ctrl.x, monotone.ctrl.y);
+            if ![from, to, ctrl]
+                .iter()
+                .all(|point| point.x.is_finite() && point.y.is_finite())
+            {
+                finite = false;
+                return;
+            }
             if from == to {
                 return;
             }
             // Horizontal curves are kept: upward rays cross them.
             let (p0, p1, sign) = downward(from, to);
             let ctrl = point(
-                monotone.ctrl.x.clamp(p0.x.min(p1.x), p0.x.max(p1.x)),
-                monotone.ctrl.y.clamp(p0.y, p1.y),
+                ctrl.x.clamp(p0.x.min(p1.x), p0.x.max(p1.x)),
+                ctrl.y.clamp(p0.y, p1.y),
             );
             curves.push(Self::new(p0, ctrl, p1, sign));
         });
+        finite
     }
 }
 

@@ -755,6 +755,29 @@ mod tests {
         assert!(path.bin(1.0).tiles().is_empty());
     }
 
+    /// A finite quadratic control point that overflows lyon's subdivision
+    /// fails the path instead of panicking while clamping NaN bounds.
+    #[test]
+    fn huge_quadratic_control_point_fails_path() {
+        let mut fill = PathBuilder::fill();
+        fill.move_to(point(px(0.0), px(0.0)));
+        fill.curve_to(point(px(10.0), px(0.0)), point(px(5.0), px(2.0e38)));
+        assert!(fill.build().is_err());
+
+        // Stroking flattens the curve through tiny-skia, which may drop the
+        // overflowing geometry; either way building must not panic.
+        let mut stroke = PathBuilder::stroke(px(1.0));
+        stroke.move_to(point(px(0.0), px(0.0)));
+        stroke.curve_to(point(px(10.0), px(0.0)), point(px(5.0), px(f32::MAX)));
+        let _ = stroke.build();
+
+        // Large control points that stay within the representable range build.
+        let mut fill = PathBuilder::fill();
+        fill.move_to(point(px(0.0), px(0.0)));
+        fill.curve_to(point(px(10.0), px(0.0)), point(px(5.0), px(1.0e38)));
+        assert!(fill.build().is_ok());
+    }
+
     /// A non-finite point fails the whole path. Dropping only its segments
     /// would leave its contour open.
     #[test]
