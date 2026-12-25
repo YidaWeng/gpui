@@ -68,34 +68,32 @@ impl KeyContext {
     }
 
     fn parse_expr(mut source: &str, context: &mut Self) -> Result<()> {
-        if source.is_empty() {
-            return Ok(());
-        }
-
-        let key = source
-            .chars()
-            .take_while(|c| is_identifier_char(*c))
-            .collect::<String>();
-        // Without a key nothing is consumed, and the rest would be parsed again forever.
-        if key.is_empty()
-            && let Some(next) = source.chars().next()
-        {
-            anyhow::bail!("unexpected character '{next:?}'");
-        }
-        source = skip_whitespace(&source[key.len()..]);
-        if let Some(suffix) = source.strip_prefix('=') {
-            source = skip_whitespace(suffix);
-            let value = source
+        while !source.is_empty() {
+            let key = source
                 .chars()
                 .take_while(|c| is_identifier_char(*c))
                 .collect::<String>();
-            source = skip_whitespace(&source[value.len()..]);
-            context.set(key, value);
-        } else {
-            context.add(key);
+            // Without a key nothing is consumed, and the rest would be parsed again forever.
+            if key.is_empty()
+                && let Some(next) = source.chars().next()
+            {
+                anyhow::bail!("unexpected character '{next:?}'");
+            }
+            source = skip_whitespace(&source[key.len()..]);
+            if let Some(suffix) = source.strip_prefix('=') {
+                source = skip_whitespace(suffix);
+                let value = source
+                    .chars()
+                    .take_while(|c| is_identifier_char(*c))
+                    .collect::<String>();
+                source = skip_whitespace(&source[value.len()..]);
+                context.set(key, value);
+            } else {
+                context.add(key);
+            }
         }
 
-        Self::parse_expr(source, context)
+        Ok(())
     }
 
     /// Check if this context is empty.
@@ -266,7 +264,7 @@ impl KeyBindingContextPredicate {
     /// You can also preface an operation or check with a `!` to negate it.
     pub fn parse(source: &str) -> Result<Self> {
         let source = skip_whitespace(source);
-        let (predicate, rest) = Self::parse_expr(source, 0)?;
+        let (predicate, _, rest) = Self::parse_expr(source, 0, 0)?;
         if let Some(next) = rest.chars().next() {
             anyhow::bail!("unexpected character '{next:?}'");
         } else {
@@ -364,13 +362,21 @@ impl KeyBindingContextPredicate {
         }
     }
 
-    fn parse_expr(mut source: &str, min_precedence: u32) -> anyhow::Result<(Self, &str)> {
+    fn parse_expr(
+        mut source: &str,
+        min_precedence: u32,
+        depth: usize,
+    ) -> anyhow::Result<(Self, usize, &str)> {
         type Op = fn(
             KeyBindingContextPredicate,
             KeyBindingContextPredicate,
         ) -> Result<KeyBindingContextPredicate>;
 
-        let (mut predicate, rest) = Self::parse_primary(source)?;
+        if depth > MAX_PREDICATE_DEPTH {
+            anyhow::bail!("key binding context predicate is nested too deeply");
+        }
+
+        let (mut predicate, mut predicate_depth, rest) = Self::parse_primary(source, depth)?;
         source = rest;
 
         'parse: loop {
@@ -383,8 +389,14 @@ impl KeyBindingContextPredicate {
             ] {
                 if source.starts_with(operator) && precedence >= min_precedence {
                     source = skip_whitespace(&source[operator.len()..]);
-                    let (right, rest) = Self::parse_expr(source, precedence + 1)?;
+                    let (right, right_depth, rest) =
+                        Self::parse_expr(source, precedence + 1, depth + 1)?;
+                    let combined_depth = predicate_depth.max(right_depth) + 1;
+                    if combined_depth > MAX_PREDICATE_DEPTH {
+                        anyhow::bail!("key binding context predicate is nested too deeply");
+                    }
                     predicate = constructor(predicate, right)?;
+                    predicate_depth = combined_depth;
                     source = rest;
                     continue 'parse;
                 }
@@ -392,23 +404,32 @@ impl KeyBindingContextPredicate {
             break;
         }
 
-        Ok((predicate, source))
+        Ok((predicate, predicate_depth, source))
     }
 
-    fn parse_primary(mut source: &str) -> anyhow::Result<(Self, &str)> {
+    fn parse_primary(mut source: &str, depth: usize) -> anyhow::Result<(Self, usize, &str)> {
         let next = source.chars().next().context("unexpected end")?;
         match next {
             '(' => {
                 source = skip_whitespace(&source[1..]);
-                let (predicate, rest) = Self::parse_expr(source, 0)?;
+                let (predicate, predicate_depth, rest) = Self::parse_expr(source, 0, depth + 1)?;
                 let stripped = rest.strip_prefix(')').context("expected a ')'")?;
                 source = skip_whitespace(stripped);
-                Ok((predicate, source))
+                Ok((predicate, predicate_depth, source))
             }
             '!' => {
                 let source = skip_whitespace(&source[1..]);
-                let (predicate, source) = Self::parse_expr(source, PRECEDENCE_NOT)?;
-                Ok((KeyBindingContextPredicate::Not(Box::new(predicate)), source))
+                let (predicate, predicate_depth, source) =
+                    Self::parse_expr(source, PRECEDENCE_NOT, depth + 1)?;
+                let predicate_depth = predicate_depth + 1;
+                if predicate_depth > MAX_PREDICATE_DEPTH {
+                    anyhow::bail!("key binding context predicate is nested too deeply");
+                }
+                Ok((
+                    KeyBindingContextPredicate::Not(Box::new(predicate)),
+                    predicate_depth,
+                    source,
+                ))
             }
             _ if is_identifier_char(next) => {
                 let len = source
@@ -418,6 +439,7 @@ impl KeyBindingContextPredicate {
                 source = skip_whitespace(rest);
                 Ok((
                     KeyBindingContextPredicate::Identifier(identifier.to_string().into()),
+                    1,
                     source,
                 ))
             }
@@ -426,6 +448,7 @@ impl KeyBindingContextPredicate {
                 source = skip_whitespace(rest);
                 Ok((
                     KeyBindingContextPredicate::Identifier(operator.to_string().into()),
+                    1,
                     source,
                 ))
             }
@@ -513,6 +536,9 @@ const PRECEDENCE_OR: u32 = 2;
 const PRECEDENCE_AND: u32 = 3;
 const PRECEDENCE_EQ: u32 = 4;
 const PRECEDENCE_NOT: u32 = 5;
+/// Bounds the predicate tree depth so `Drop`, `Display` and evaluation cannot
+/// overflow the stack on deeply nested input.
+const MAX_PREDICATE_DEPTH: usize = 128;
 
 fn is_identifier_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-'
@@ -567,6 +593,13 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_context_handles_many_entries_iteratively() {
+        let source = "a ".repeat(200_000);
+        let context = KeyContext::parse(&source).unwrap();
+        assert_eq!(context.primary().map(|entry| entry.key.as_ref()), Some("a"));
+    }
+
+    #[test]
     fn test_parse_context_rejects_unexpected_characters() {
         for source in [
             "Editor.main",
@@ -577,6 +610,27 @@ mod tests {
         ] {
             assert!(KeyContext::parse(source).is_err(), "parsed {source:?}");
         }
+    }
+
+    #[test]
+    fn test_parse_predicate_limits_nesting_depth() {
+        for source in [
+            format!("{}a", "!".repeat(200_000)),
+            format!("{}a{}", "(".repeat(200_000), ")".repeat(200_000)),
+            format!("a{}", " && a".repeat(200_000)),
+            format!("a{}", " > a".repeat(200_000)),
+        ] {
+            assert!(
+                KeyBindingContextPredicate::parse(&source).is_err(),
+                "parsed deeply nested predicate"
+            );
+        }
+
+        let depth = 32;
+        let nested_parens = format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
+        assert!(KeyBindingContextPredicate::parse(&nested_parens).is_ok());
+        let nested_not = format!("{}a", "!".repeat(depth));
+        assert!(KeyBindingContextPredicate::parse(&nested_not).is_ok());
     }
 
     #[test]
