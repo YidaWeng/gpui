@@ -2727,6 +2727,18 @@ impl PlatformInputHandler {
             .unwrap_or(false)
     }
 
+    /// Returns the focused element's id in this handler's window, if any.
+    ///
+    /// Focus changes take effect before the next frame installs the newly focused
+    /// element's input handler. Backends can compare this with [`Self::focus_id`]
+    /// to tell a focus change apart from a handler that stopped accepting input.
+    pub fn query_focused_id(&mut self) -> Option<crate::FocusId> {
+        self.cx
+            .update(|window, cx| window.focused(cx).map(|handle| handle.id))
+            .ok()
+            .flatten()
+    }
+
     /// See [`InputHandler::prefers_ime_for_printable_keys`].
     ///
     /// This is not a pure delegation to the handler: while a multi-stroke binding is pending this

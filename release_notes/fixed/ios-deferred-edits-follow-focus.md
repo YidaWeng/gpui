@@ -1,0 +1,1 @@
+gpui_platform_ios: Preserve native text input that arrives after focus moves to another field but before the next frame installs the new field's input handler. The edits are replayed in order onto the newly focused field, and discarded if focus moves again or is lost first.

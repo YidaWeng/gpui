@@ -440,6 +440,7 @@ mod tests {
         let mut installed_handler = test_window.take_input_handler().unwrap();
         assert!(installed_handler.query_accepts_focused_text_input());
         assert_eq!(installed_handler.focus_id(), Some(first_focus.id));
+        assert_eq!(installed_handler.query_focused_id(), Some(first_focus.id));
         let second_focus = cx
             .update_window(window, |_, window, cx| {
                 let second_focus = view.update(cx, |view, cx| {
@@ -452,6 +453,7 @@ mod tests {
             })
             .unwrap();
         assert!(!installed_handler.query_accepts_focused_text_input());
+        assert_eq!(installed_handler.query_focused_id(), Some(second_focus.id));
         test_window.set_input_handler(installed_handler);
         cx.update_window(window, |_, window, cx| {
             window.draw(cx).clear(cx);

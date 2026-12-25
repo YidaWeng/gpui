@@ -14,6 +14,7 @@ use objc2_foundation::{
 use objc2_ui_kit::*;
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     ops::Range,
     rc::Rc,
 };
@@ -109,9 +110,44 @@ define_class!(
     }
 );
 
+enum TextInputEdit {
+    InsertText(String),
+    DeleteBackward,
+    SetMarkedText {
+        text: String,
+        selection: Option<Range<usize>>,
+    },
+    UnmarkText,
+}
+
+impl TextInputEdit {
+    fn apply(&self, handler: &mut PlatformInputHandler) {
+        match self {
+            Self::InsertText(text) => handler.replace_text_in_range(None, text),
+            Self::DeleteBackward => delete_backward(handler),
+            Self::SetMarkedText { text, selection } => {
+                handler.replace_and_mark_text_in_range(None, text, selection.clone());
+            }
+            Self::UnmarkText => handler.unmark_text(),
+        }
+    }
+}
+
+struct PendingEdit {
+    focus_id: gpui::FocusId,
+    edit: TextInputEdit,
+}
+
+enum EditOutcome {
+    Applied,
+    Deferred(gpui::FocusId),
+    Dropped,
+}
+
 pub(super) struct TextInputIvars {
     window: WindowReference,
     input_field: Cell<Option<gpui::FocusId>>,
+    pending_edits: RefCell<VecDeque<PendingEdit>>,
     session: RefCell<Rc<()>>,
     configuration: RefCell<TextInputConfiguration>,
     delegate: RefCell<Weak<ProtocolObject<dyn UITextInputDelegate>>>,
@@ -158,6 +194,7 @@ define_class!(
         #[unsafe(method(reconcileTextInput))]
         fn reconcile_text_input(&self) {
             self.ivars().update_pending.set(false);
+            self.replay_pending_edits();
             let eligible = self.ivars().keyboard_desired.get()
                 && self.with_handler(|handler| {
                     if !handler.query_accepts_focused_text_input() { return false; }
@@ -200,24 +237,11 @@ define_class!(
         }
         #[unsafe(method(insertText:))]
         fn insert_text(&self, text: &NSString) {
-            self.edit(|handler| handler.replace_text_in_range(None, &text.to_string()));
+            self.edit_or_defer(TextInputEdit::InsertText(text.to_string()));
         }
         #[unsafe(method(deleteBackward))]
         fn delete_backward(&self) {
-            self.edit(|handler| {
-                let Some(selection) = handler.selected_text_range(false) else { return; };
-                let mut range = selection.range;
-                if range.is_empty() {
-                    let start = handler.text_input_editable_range().map_or(0, |range| range.start);
-                    if range.start <= start { return; }
-                    let Some(text) = read_text(handler, start..range.start) else { return; };
-                    let Some(character) = composed_character_range(&text, text.length().saturating_sub(1)) else { return; };
-                    range.start = start + character.start;
-                }
-                if allowed_range(handler, &range) {
-                    handler.replace_text_in_range(Some(range), "");
-                }
-            });
+            self.edit_or_defer(TextInputEdit::DeleteBackward);
         }
     }
 
@@ -310,10 +334,10 @@ define_class!(
         fn set_marked_text(&self, text: Option<&NSString>, selection: NSRange) {
             let text = text.map(|text| text.to_string()).unwrap_or_default();
             let selection = checked_range(selection.location, selection.length, text.encode_utf16().count());
-            self.edit(|handler| handler.replace_and_mark_text_in_range(None, &text, selection));
+            self.edit_or_defer(TextInputEdit::SetMarkedText { text, selection });
         }
         #[unsafe(method(unmarkText))]
-        fn unmark_text(&self) { self.edit(PlatformInputHandler::unmark_text); }
+        fn unmark_text(&self) { self.edit_or_defer(TextInputEdit::UnmarkText); }
         #[unsafe(method_id(beginningOfDocument))]
         fn beginning_of_document(&self) -> Retained<UITextPosition> {
             self.new_position(self.document_range().map_or(0, |range| range.start))
@@ -482,6 +506,7 @@ impl TextInputView {
         let this = Self::alloc(main_thread).set_ivars(TextInputIvars {
             window: WindowReference::default(),
             input_field: Cell::new(None),
+            pending_edits: RefCell::new(VecDeque::new()),
             session: RefCell::new(Rc::new(())),
             configuration: RefCell::new(TextInputConfiguration::default()),
             delegate: RefCell::new(Weak::default()),
@@ -537,17 +562,91 @@ impl TextInputView {
 
     fn edit(&self, callback: impl FnOnce(&mut PlatformInputHandler)) {
         let previous = self.ivars().native_edit.replace(true);
+        self.replay_pending_edits();
         self.with_handler(|handler| {
-            let selected = handler.selected_text_range(false);
-            let marked = handler.marked_text_range();
-            let selection_allowed =
-                selected.is_some_and(|selection| allowed_range(handler, &selection.range));
-            let marked_allowed = marked.is_none_or(|range| allowed_range(handler, &range));
-            if handler.query_accepts_focused_text_input() && selection_allowed && marked_allowed {
+            if edit_ready(handler) {
                 callback(handler);
             }
         });
         self.ivars().native_edit.set(previous);
+    }
+
+    fn edit_or_defer(&self, edit: TextInputEdit) {
+        let previous = self.ivars().native_edit.replace(true);
+        // Apply edits from an earlier field first so this edit cannot overtake
+        // them once the new handler is installed but before reconciliation.
+        self.replay_pending_edits();
+        if let EditOutcome::Deferred(focus_id) = self.apply_new_edit(&edit) {
+            self.ivars()
+                .pending_edits
+                .borrow_mut()
+                .push_back(PendingEdit { focus_id, edit });
+        }
+        self.ivars().native_edit.set(previous);
+    }
+
+    fn apply_new_edit(&self, edit: &TextInputEdit) -> EditOutcome {
+        self.with_handler(|handler| {
+            if edit_ready(handler) {
+                edit.apply(handler);
+                return EditOutcome::Applied;
+            }
+            let Some(focused_id) = handler.focus_id().and_then(|handler_focus_id| {
+                handler
+                    .query_focused_id()
+                    .filter(|focused_id| *focused_id != handler_focus_id)
+            }) else {
+                return EditOutcome::Dropped;
+            };
+            EditOutcome::Deferred(focused_id)
+        })
+        .unwrap_or(EditOutcome::Dropped)
+    }
+
+    fn apply_pending_edit(&self, pending: &PendingEdit) -> EditOutcome {
+        self.with_handler(|handler| {
+            if handler.query_focused_id() != Some(pending.focus_id) {
+                return EditOutcome::Dropped;
+            }
+            if handler.focus_id() != Some(pending.focus_id) {
+                // The focused field's handler has not been installed yet.
+                return EditOutcome::Deferred(pending.focus_id);
+            }
+            if edit_ready(handler) {
+                pending.edit.apply(handler);
+                EditOutcome::Applied
+            } else {
+                EditOutcome::Dropped
+            }
+        })
+        .unwrap_or(EditOutcome::Dropped)
+    }
+
+    fn replay_pending_edits(&self) {
+        let mut applied = false;
+        loop {
+            let pending = self.ivars().pending_edits.borrow_mut().pop_front();
+            let Some(pending) = pending else {
+                break;
+            };
+            let previous = self.ivars().native_edit.replace(true);
+            let outcome = self.apply_pending_edit(&pending);
+            self.ivars().native_edit.set(previous);
+            match outcome {
+                EditOutcome::Applied => applied = true,
+                EditOutcome::Deferred(_) => {
+                    self.ivars().pending_edits.borrow_mut().push_front(pending);
+                    break;
+                }
+                EditOutcome::Dropped => {}
+            }
+        }
+        if applied {
+            // Replaying runs with `native_edit` set, so mark the document as
+            // changed to have the delegate notified below.
+            self.ivars().content_changed.set(true);
+            self.ivars().selection_changed.set(true);
+        }
     }
 
     fn document_range(&self) -> Option<Range<usize>> {
@@ -629,6 +728,7 @@ impl TextInputView {
                 self.set_keyboard_visible(true);
             }
             TextInputStateChange::FocusLost => {
+                self.ivars().pending_edits.borrow_mut().clear();
                 self.invalidate_session();
                 self.ivars().input_field.set(None);
                 self.set_keyboard_visible(false);
@@ -644,6 +744,18 @@ impl TextInputView {
                 self.refresh_keyboard();
             }
         }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code, reason = "called by the integration-test harness")]
+    pub(crate) fn reconcile_for_test(&self) {
+        self.reconcile_text_input(sel!(reconcileTextInput));
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code, reason = "called by the integration-test harness")]
+    pub(crate) fn pending_edit_count_for_test(&self) -> usize {
+        self.ivars().pending_edits.borrow().len()
     }
 }
 
@@ -669,6 +781,44 @@ fn document_range(handler: &mut PlatformInputHandler) -> Option<Range<usize>> {
         .text_input_editable_range()
         .or_else(|| handler.text_length_utf16().map(|length| 0..length))
         .filter(|range| range.start <= range.end)
+}
+
+fn edit_ready(handler: &mut PlatformInputHandler) -> bool {
+    if !handler.query_accepts_focused_text_input() {
+        return false;
+    }
+    let selected = handler.selected_text_range(false);
+    let marked = handler.marked_text_range();
+    let selection_allowed =
+        selected.is_some_and(|selection| allowed_range(handler, &selection.range));
+    let marked_allowed = marked.is_none_or(|range| allowed_range(handler, &range));
+    selection_allowed && marked_allowed
+}
+
+fn delete_backward(handler: &mut PlatformInputHandler) {
+    let Some(selection) = handler.selected_text_range(false) else {
+        return;
+    };
+    let mut range = selection.range;
+    if range.is_empty() {
+        let start = handler
+            .text_input_editable_range()
+            .map_or(0, |range| range.start);
+        if range.start <= start {
+            return;
+        }
+        let Some(text) = read_text(handler, start..range.start) else {
+            return;
+        };
+        let Some(character) = composed_character_range(&text, text.length().saturating_sub(1))
+        else {
+            return;
+        };
+        range.start = start + character.start;
+    }
+    if allowed_range(handler, &range) {
+        handler.replace_text_in_range(Some(range), "");
+    }
 }
 
 fn allowed_range(handler: &mut PlatformInputHandler, range: &Range<usize>) -> bool {
