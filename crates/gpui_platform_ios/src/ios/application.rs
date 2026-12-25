@@ -9,10 +9,10 @@ use objc2::{
     sel,
 };
 use objc2_foundation::{
-    NSDictionary, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString,
-    NSUserActivity, NSUserActivityTypeBrowsingWeb,
+    NSDictionary, NSInteger, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet,
+    NSString, NSUserActivity, NSUserActivityTypeBrowsingWeb,
 };
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIOpenURLContext, UIScene,
     UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindowScene,
@@ -41,6 +41,26 @@ thread_local! {
     // UIKit constructs delegates by class name, including on scene restoration.
     // Only delegate initialization and the legacy status-bar setter consult this.
     static CURRENT_PLATFORM: RefCell<Weak<IosPlatformState>> = RefCell::default();
+}
+
+/// Matches the display link's callback rate to the screen's maximum refresh
+/// rate. Core Animation caps apps without an explicit range at 60 Hz on
+/// ProMotion iPhones even when `CADisableMinimumFrameDurationOnPhone` is set.
+fn display_link_frame_rate_range(maximum_frames_per_second: NSInteger) -> CAFrameRateRange {
+    if maximum_frames_per_second <= 0 {
+        // A zero range lets the system pick its default rate.
+        return CAFrameRateRange {
+            minimum: 0.0,
+            maximum: 0.0,
+            preferred: 0.0,
+        };
+    }
+    let frame_rate = maximum_frames_per_second as f32;
+    CAFrameRateRange {
+        minimum: frame_rate,
+        maximum: frame_rate,
+        preferred: frame_rate,
+    }
 }
 
 pub(super) fn current_platform() -> Option<Rc<IosPlatformState>> {
@@ -329,9 +349,13 @@ define_class!(
             }
 
             application.stop_display_link();
+            let maximum_frames_per_second = scene.screen().maximumFramesPerSecond();
             let display_link = unsafe {
                 let display_link =
                     CADisplayLink::displayLinkWithTarget_selector(self, sel!(renderFrame:));
+                display_link.setPreferredFrameRateRange(display_link_frame_rate_range(
+                    maximum_frames_per_second,
+                ));
                 display_link.setPaused(true);
                 display_link.addToRunLoop_forMode(
                     &NSRunLoop::mainRunLoop(),
@@ -412,6 +436,28 @@ impl SceneDelegate {
 mod tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn display_link_frame_rate_range_matches_the_screen_maximum() {
+        let range = display_link_frame_rate_range(120);
+        assert_eq!(
+            (range.minimum, range.maximum, range.preferred),
+            (120.0, 120.0, 120.0)
+        );
+        let range = display_link_frame_rate_range(60);
+        assert_eq!(
+            (range.minimum, range.maximum, range.preferred),
+            (60.0, 60.0, 60.0)
+        );
+        for invalid in [0, -1] {
+            let range = display_link_frame_rate_range(invalid);
+            assert_eq!(
+                (range.minimum, range.maximum, range.preferred),
+                (0.0, 0.0, 0.0),
+                "maximum_frames_per_second: {invalid}"
+            );
+        }
+    }
 
     #[test]
     fn browsing_activity_delivers_url_without_losing_query_or_fragment() {
