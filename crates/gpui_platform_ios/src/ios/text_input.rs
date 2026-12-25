@@ -1,7 +1,7 @@
 use super::window::{IosWindowState, WindowReference};
 use gpui::{
-    Autocapitalize, PlatformInputHandler, TextInputAction, TextInputConfiguration,
-    TextInputStateChange, px,
+    Autocapitalize, KeyDownEvent, Keystroke, Modifiers, PlatformInput, PlatformInputHandler,
+    TextInputAction, TextInputConfiguration, TextInputStateChange, px,
 };
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -204,12 +204,16 @@ define_class!(
         }
         #[unsafe(method(deleteBackward))]
         fn delete_backward(&self) {
+            let mut nothing_to_delete = false;
             self.edit(|handler| {
                 let Some(selection) = handler.selected_text_range(false) else { return; };
                 let mut range = selection.range;
                 if range.is_empty() {
                     let start = handler.text_input_editable_range().map_or(0, |range| range.start);
-                    if range.start <= start { return; }
+                    if range.start <= start {
+                        nothing_to_delete = true;
+                        return;
+                    }
                     let Some(text) = read_text(handler, start..range.start) else { return; };
                     let Some(character) = composed_character_range(&text, text.length().saturating_sub(1)) else { return; };
                     range.start = start + character.start;
@@ -218,6 +222,22 @@ define_class!(
                     handler.replace_text_in_range(Some(range), "");
                 }
             });
+            if nothing_to_delete {
+                // UIKit reports a delete that has no character to remove only
+                // through this callback. Let the app see the key press, as it
+                // would on macOS, so it can leave or remove a block itself.
+                self.ivars().window.with_window(|window| {
+                    window.dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: Keystroke {
+                            modifiers: Modifiers::default(),
+                            key: "backspace".to_string(),
+                            key_char: None,
+                        },
+                        is_held: false,
+                        prefer_character_input: false,
+                    }));
+                });
+            }
         }
     }
 

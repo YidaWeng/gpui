@@ -554,6 +554,11 @@ impl IosWindowState {
             .with(|callback| callback(PlatformInput::Scroll(event)));
     }
 
+    /// Delivers a platform input event to GPUI.
+    pub(super) fn dispatch_input(&self, input: PlatformInput) {
+        self.input_callback.with(|callback| callback(input));
+    }
+
     /// Offers a starting back gesture to GPUI, returning whether an element
     /// claimed it.
     fn begin_back_gesture(&self, recognizer: &UIGestureRecognizer) -> bool {

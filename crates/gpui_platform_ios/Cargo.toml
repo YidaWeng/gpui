@@ -36,6 +36,7 @@ test-support = ["gpui/test-support", "gpui_renderer_metal/test-support"]
 
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 gpui_platform.workspace = true
 objc2-ui-kit = { workspace = true, features = ["UIConversationContext"] }
 slotmap.workspace = true
