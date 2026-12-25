@@ -719,6 +719,10 @@ impl AppleTextSystem {
                 cx.set_should_smooth_fonts(true);
                 cx.set_gray_fill_color(luminance, 1.0);
             } else {
+                // CoreGraphics enables font smoothing by default on macOS, so
+                // a zero dilation must turn it off explicitly or glyphs still
+                // come out thickened.
+                cx.set_should_smooth_fonts(false);
                 cx.set_gray_fill_color(0.0, 1.0);
             }
             self.raster_font(params).draw_glyphs(
@@ -1349,6 +1353,38 @@ mod tests {
         fonts.sized_fonts.0.write().clear();
         fonts.rasterize_glyph(&params, bounds).unwrap();
         assert!(fonts.sized_fonts.0.read().contains_key(&key));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn test_zero_dilation_disables_font_smoothing() {
+        let fonts = AppleTextSystem::new();
+        let font_id = fonts.font_id(&font(".SystemUIFont")).unwrap();
+        let glyph_id = fonts.glyph_for_char(font_id, 'o').unwrap();
+        let mut params = RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size: px(48.),
+            subpixel_variant: point(0, 0),
+            scale_factor: 2.,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        let bounds = fonts.glyph_raster_bounds(&params).unwrap();
+        let mut ink = |dilation: u8| -> u64 {
+            params.dilation = dilation;
+            let (_, bitmap) = fonts.rasterize_glyph(&params, bounds).unwrap();
+            bitmap.iter().map(|&alpha| u64::from(alpha)).sum()
+        };
+
+        let no_smoothing = ink(0);
+        let smoothed = ink(1);
+        assert!(
+            no_smoothing < smoothed,
+            "zero dilation must not smooth fonts: dilation 0 = {no_smoothing}, \
+             dilation 1 = {smoothed}"
+        );
     }
 
     #[test]
